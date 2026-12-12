@@ -10,7 +10,7 @@ package = false
 
 [dependency-groups]
 dev = [
-    "ruff>=0.17.2",
+    "ruff>=0.17.7",
 ]
 
 [tool.ruff]
