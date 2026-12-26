@@ -5,6 +5,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "device.js"), "utf8");
+const diagnostics = fs.readFileSync(path.join(__dirname, "..", "diagnostics.js"), "utf8");
 const appleTV = { id: "apple-tv", type: "source", port: 1 };
 const settings = { id: "settings", type: "settings" };
 const art = { id: "art-mode", type: "art" };
@@ -12,6 +13,9 @@ const art = { id: "art-mode", type: "art" };
 function createDevice(options = {}) {
   const calls = [];
   const timers = new Map();
+  const events = new EventTarget();
+  const document = Object.assign(new EventTarget(), { hidden: false });
+  const stored = new Map();
   let timerID = 0;
   let selectedSource = { type: "HDMI", number: 1 };
   const native = {
@@ -47,6 +51,15 @@ function createDevice(options = {}) {
   };
   const window = {
     tizen: options.browser ? undefined : native,
+    addEventListener: events.addEventListener.bind(events),
+    localStorage: {
+      getItem(key) { return stored.get(key) ?? null; },
+      removeItem(key) { stored.delete(key); },
+      setItem(key, value) {
+        if (options.noStorage) throw new Error("Storage unavailable");
+        stored.set(key, value);
+      }
+    },
     setTimeout(callback, delay) {
       const id = ++timerID;
       timers.set(id, { callback, delay });
@@ -54,13 +67,25 @@ function createDevice(options = {}) {
     },
     clearTimeout(id) { timers.delete(id); }
   };
-  vm.runInNewContext(source, { window, console }, { filename: "device.js" });
+  // Keep the expiry timer separate from device action deadlines. Its clock is
+  // exercised in diagnostics.test.cjs, including early and suspended timers.
+  const historyWindow = { ...window, setTimeout() {}, clearTimeout() {} };
+  vm.runInNewContext(diagnostics, { window: historyWindow, document }, { filename: "diagnostics.js" });
+  window.LauncherDiagnostics = historyWindow.LauncherDiagnostics;
+  vm.runInNewContext(source, { window, document, console }, { filename: "device.js" });
 
   return {
     device: window.LauncherDevice,
+    diagnostics: window.LauncherDiagnostics,
     native,
     calls,
     timers,
+    stored,
+    visible(value) {
+      document.hidden = !value;
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+    pageHide() { events.dispatchEvent(new Event("pagehide")); },
     select(descriptor) { selectedSource = descriptor; },
     latest(method) { return calls.findLast(call => call.method === method); },
     expire() {
@@ -113,6 +138,97 @@ test("Art opens fullscreen through the exact native app", async () => {
   assert.deepEqual(controlsByKey(call.control), { mode: ["fullscreen"] });
   call.success();
   await result;
+});
+
+test("returning to Home releases a pending Art action and ignores its late reply", async t => {
+  for (const event of ["visibilitychange", "pagehide"]) {
+    await t.test(event, async () => {
+      const h = createDevice();
+      const interrupted = assert.rejects(h.device.activate(art), { name: "AbortError" });
+      const old = h.latest("launchAppControl");
+      if (event === "pagehide") h.pageHide();
+      else h.visible(false);
+      assert.equal(h.timers.size, 0);
+      await interrupted;
+      h.visible(true);
+      const next = h.device.activate(art);
+      old.error({ name: "UnknownError", code: 10001 });
+      old.success();
+      assert.equal(h.stored.has("samshush.lastArtFailure"), false);
+      assert.equal(h.diagnostics.read().events.filter(e => e.kind === "art.interrupted").length, 1);
+      assert.equal(h.timers.size, 1);
+      await assert.rejects(h.device.back(), /already in progress/);
+      h.latest("launchAppControl").success();
+      await next;
+    });
+  }
+});
+
+test("hidden or resumed Home cannot finish an old HDMI switch over Art", async t => {
+  for (const stage of ["inventory", "source"]) {
+    await t.test(stage, async () => {
+      const h = createDevice();
+      const interrupted = assert.rejects(h.device.activate(appleTV), { name: "AbortError" });
+      const pending = stage === "inventory" ? h.latest("getPropertyValue") : discover(h);
+      const count = h.calls.length;
+      h.visible(false);
+      assert.equal(h.timers.size, 0);
+      await interrupted;
+      await assert.rejects(h.device.activate(art), { name: "AbortError" });
+      await assert.rejects(h.device.back(), { name: "AbortError" });
+      h.visible(true);
+      pending.success({ connected: [{ type: "HDMI", number: 1 }], disconnected: [] });
+      pending.error({ name: "LateError" });
+      assert.equal(h.calls.length, count);
+      assert.equal(h.timers.size, 0);
+    });
+  }
+});
+
+test("the latest failure key tracks the last rejection or timeout without raw native text", async () => {
+  const h = createDevice();
+  for (const code of [10001, 11001]) {
+    const failed = assert.rejects(h.device.activate(art), new RegExp("UnknownError.*" + code));
+    h.latest("launchAppControl").error({ name: "UnknownError", code, message: "private" });
+    await failed;
+    assert.equal(h.stored.size, 2);
+    const record = JSON.parse(h.stored.get("samshush.lastArtFailure"));
+    assert.equal(new Date(record.at).toISOString(), record.at);
+    assert.deepEqual(record, { at: record.at, kind: "rejected", code });
+  }
+  const saved = h.stored.get("samshush.lastArtFailure");
+  const denied = assert.rejects(h.device.activate(settings), /SecurityError/);
+  h.latest("launchAppControl").error({ name: "SecurityError", code: 5 });
+  await denied;
+  assert.equal(h.stored.get("samshush.lastArtFailure"), saved);
+  const timeout = assert.rejects(h.device.activate(art), /did not confirm/);
+  h.expire();
+  await timeout;
+  const record = JSON.parse(h.stored.get("samshush.lastArtFailure"));
+  assert.deepEqual(record, { at: record.at, kind: "timeout", code: null });
+  const history = JSON.parse(h.stored.get("samshush.homeEvents.v1"));
+  assert.deepEqual(history.map(e => e.kind), [
+    "home.start", "art.request", "art.rejected", "art.request", "art.rejected", "art.request", "art.timeout"
+  ]);
+  assert.deepEqual(history.filter(e => e.code).map(e => e.code), [10001, 11001]);
+  assert.doesNotMatch(JSON.stringify(history), /private|UnknownError|SecurityError/);
+});
+
+test("malformed errors and unavailable storage do not block the next action", async () => {
+  for (const noStorage of [false, true]) {
+    const h = createDevice({ noStorage });
+    h.native.application.launchAppControl = () => {
+      throw { code: "11001 private value", name: "private text", message: "private" };
+    };
+    await assert.rejects(h.device.activate(art), error => !error.message.includes("private"));
+    if (!noStorage) {
+      const record = JSON.parse(h.stored.get("samshush.lastArtFailure"));
+      assert.deepEqual(record, { at: record.at, kind: "rejected", code: null });
+    }
+    const back = h.device.back();
+    h.latest("launch").success();
+    await back;
+  }
 });
 
 test("Back explicitly opens stock Home", async () => {

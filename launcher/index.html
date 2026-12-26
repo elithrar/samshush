@@ -8,6 +8,7 @@
     <title>Home — preview</title>
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="styles.css">
+    <script src="diagnostics.js" defer></script>
     <script src="device.js" defer></script>
     <script src="time-controls.js" defer></script>
     <script src="ui.js" defer></script>
@@ -171,5 +172,17 @@
       </section>
       <p class="action-error" id="action-error" role="alert" hidden></p>
     </main>
+    <dialog id="history" aria-labelledby="history-title">
+      <header>
+        <h2 id="history-title">Home &amp; Art history</h2>
+        <span id="history-status"></span>
+      </header>
+      <ol id="history-rows"></ol>
+      <footer>
+        <span id="history-position"></span>
+        <span id="history-coverage"></span>
+        <span>↑ ↓ Browse &nbsp; · &nbsp; Back to close</span>
+      </footer>
+    </dialog>
   </body>
 </html>

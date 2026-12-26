@@ -22,7 +22,68 @@
   var retryTimer;
   var clockTimer;
   var selected = 0;
-  var busy = false;
+  var pending = null;
+  var artAcceptedUntil = 0;
+  var away = document.hidden;
+  var historyPanel = document.getElementById("history");
+  var diagnostics = window.LauncherDiagnostics;
+  var historyOffset = 0;
+  var pageSize = 7;
+
+  function showEvents() {
+    var data = diagnostics.read();
+    var items = data.events;
+    historyOffset = Math.max(0, Math.min(historyOffset, items.length - pageSize));
+    var rows = document.getElementById("history-rows");
+    rows.textContent = "";
+    function pad(n) { return String(n).padStart(2, "0"); }
+    items.slice(historyOffset, historyOffset + pageSize).forEach(function (item) {
+      var row = document.createElement("li");
+      var time = document.createElement("time");
+      var date = new Date(item.at);
+      time.dateTime = item.at;
+      time.textContent = pad(date.getMonth() + 1) + "/" + pad(date.getDate()) + "  " +
+        pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
+      if (["art.rejected", "art.timeout", "memory.warning", "home.error", "home.rejection"].includes(item.kind)) {
+        row.className = "warning";
+      }
+      row.append(time, item.label + (item.code == null ? "" : " · " + item.code));
+      rows.appendChild(row);
+    });
+    document.getElementById("history-status").textContent =
+      (data.saved ? "Last 72 hours" : "In memory only") + " · TV time";
+    document.getElementById("history-coverage").textContent = data.subscriptions.length ?
+      "TV event sources " + data.subscriptions.length + "/" + data.supportedCount : "Home events only";
+    document.getElementById("history-position").textContent = items.length ?
+      (historyOffset + 1) + "–" + Math.min(historyOffset + pageSize, items.length) + " of " + items.length :
+      "No recent events";
+  }
+
+  function closeEvents() {
+    if (!historyPanel.open) return;
+    diagnostics.onchange = null;
+    historyPanel.close();
+    document.getElementById("history-rows").textContent = "";
+    if (!away && !document.hidden) select(selected, true);
+  }
+
+  function historyKey(event) {
+    if (!diagnostics || !historyPanel || !historyPanel.showModal) return false;
+    var key = { 38: "ArrowUp", 40: "ArrowDown", 13: "Enter", 10009: "BrowserBack" }[event.keyCode] || event.key;
+    if (historyPanel.open) {
+      if (key === "ArrowDown" || key === "ArrowUp") {
+        historyOffset += key === "ArrowDown" ? 1 : -1;
+        showEvents();
+      } else if (!event.repeat && ["Enter", "Escape", "Backspace", "BrowserBack"].includes(key)) closeEvents();
+      return true;
+    }
+    if (key !== "ArrowUp" || document.activeElement !== art || event.repeat || pending) return false;
+    historyOffset = 0;
+    showEvents();
+    historyPanel.showModal();
+    diagnostics.onchange = showEvents;
+    return true;
+  }
 
   function actionFor(tile) {
     var action = actions[tile.dataset.id];
@@ -56,28 +117,58 @@
     return true;
   }
 
+  function clearPending() {
+    if (!pending) return;
+    pending.tile.classList.remove("pending");
+    pending.tile.removeAttribute("aria-busy");
+    pending = null;
+  }
+
+  function leaveHome() {
+    away = true;
+    if (historyPanel && historyPanel.open) closeEvents();
+    clearPending();
+    artAcceptedUntil = 0;
+    window.clearTimeout(clockTimer);
+    window.clearTimeout(retryTimer);
+  }
+
+  function resumeHome() {
+    if (document.hidden || !away) return;
+    away = false;
+    updateClock();
+    select(selected, true);
+    refreshTimes();
+  }
+
   function perform(method, action) {
-    if (busy) return;
+    if (pending || away || document.hidden) return;
+    var openingArt = action && action.type === "art";
+    if (openingArt && performance.now() < artAcceptedUntil) return;
     error.hidden = true;
     if (!adapter || typeof adapter[method] !== "function") {
       reportError(new Error("No TV connection."));
       return;
     }
-    busy = true;
-    var tile = tiles[selected];
-    tile.classList.add("pending");
-    tile.setAttribute("aria-busy", "true");
+    var request = { tile: tiles[selected] };
+    pending = request;
+    request.tile.classList.add("pending");
+    request.tile.setAttribute("aria-busy", "true");
     Promise.resolve().then(function () {
-      return adapter[method](action);
+      if (pending === request) return adapter[method](action);
     }).then(function (result) {
+      if (pending !== request) return;
+      clearPending();
+      // Tizen can acknowledge the launch before Art takes the screen.
+      if (openingArt) artAcceptedUntil = performance.now() + 1000;
       notify("onAction", { action: action, method: method, result: result, error: null });
     }, function (reason) {
+      if (pending !== request) return;
+      clearPending();
+      // The browser can settle cancellation before it calls our hide listener.
+      if (document.hidden || (reason && reason.name === "AbortError")) return;
       reportError(reason);
       notify("onAction", { action: action, method: method, error: reason });
-    }).then(function () {
-      busy = false;
-      tile.classList.remove("pending");
-      tile.removeAttribute("aria-busy");
     });
   }
 
@@ -108,11 +199,11 @@
 
   function refreshTimes() {
     window.clearTimeout(retryTimer);
-    if (!schedule || !schedule.available || document.hidden || scheduleBusy) return;
+    if (!schedule || !schedule.available || away || document.hidden || scheduleBusy) return;
     scheduleBusy = true;
     schedule.read().then(displayTimes, function () {
       displayTimes(null);
-      if (!document.hidden) retryTimer = window.setTimeout(refreshTimes, 30000);
+      if (!away && !document.hidden) retryTimer = window.setTimeout(refreshTimes, 30000);
     }).finally(function () { scheduleBusy = false; });
   }
 
@@ -191,6 +282,7 @@
       if (!tile.classList.contains("selected")) select(index, false);
     });
     tile.addEventListener("click", function () {
+      if (away || document.hidden) return;
       select(index, false);
       activate();
     });
@@ -206,6 +298,8 @@
   });
 
   document.addEventListener("keydown", function (event) {
+    if (away || document.hidden) { event.preventDefault(); return; }
+    if (historyKey(event)) { event.preventDefault(); return; }
     if (timeKey(event)) { event.preventDefault(); return; }
     var key = event.key;
     var code = event.keyCode;
@@ -225,10 +319,15 @@
   });
 
   document.addEventListener("visibilitychange", function () {
-    updateClock();
-    if (!document.hidden) {
-      select(selected, true);
-      refreshTimes();
+    if (document.hidden) leaveHome();
+    else resumeHome();
+  });
+  window.addEventListener("pagehide", leaveHome);
+  window.addEventListener("pageshow", resumeHome);
+  window.addEventListener("focus", function () {
+    // System overlays can take focus without changing page visibility.
+    if (!away && !document.hidden && document.activeElement === document.body) {
+      tiles[selected].focus();
     }
   });
 

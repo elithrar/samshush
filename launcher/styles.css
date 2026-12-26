@@ -153,10 +153,13 @@ h1 {
 .action-error {
   position: absolute;
   left: 7%;
-  right: 7%;
+  max-width: 67%;
   bottom: 5%;
   margin: 0;
-  color: #e4c5ba;
+  padding: .5vw .83vw;
+  border-radius: .53vw;
+  background: rgba(34, 38, 47, .92);
+  color: #ffded1;
   font-size: 1.15vw;
   line-height: 1.4;
 }
@@ -236,3 +239,35 @@ h1 {
 }
 
 .time-control[aria-busy="true"] .time-value { opacity: .65; }
+
+#history {
+  width: 64vw;
+  padding: 2.3vw 2.8vw;
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 1.4vw;
+  background: #172628;
+  color: #f7fbf9;
+  box-shadow: 0 1vw 4vw #0006;
+  font-size: 1.32vw;
+  outline: none;
+}
+#history::backdrop { background: rgba(5, 16, 20, .65); }
+#history header, #history footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 1.16vw;
+  color: #b7cfc9;
+}
+#history h2 { margin: 0; font-size: 1.9vw; font-weight: 600; color: #fff; }
+#history-rows { padding: 0; margin: 1.55vw 0; list-style: none; }
+#history-rows li {
+  display: grid;
+  grid-template-columns: 15vw auto;
+  align-items: center;
+  min-height: 3.55vw;
+  border-top: 1px solid #ffffff21;
+}
+#history-rows li:last-child { border-bottom: 1px solid #ffffff21; }
+#history-rows time { color: #b7cfc9; font-variant-numeric: tabular-nums; }
+#history-rows .warning { color: #ffd2aa; }

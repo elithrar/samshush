@@ -471,6 +471,7 @@
     "power_cycle_verified": true
   },
   "home": {
+    "art_diagnostics": "Home 0.7.0 shows up to 128 local events for 72 hours. Highlight Art Mode and press Up. Includes Home and Art handoffs, numeric launch errors, and app status and memory events delivered by Tizen. Expired entries are purged when Home runs. No background service or native crash log access.",
     "journal": "/opt/usr/home/owner/share/frame-home-v1",
     "settings": [
       {

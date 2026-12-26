@@ -92,9 +92,10 @@ Optional controls still require the owner’s approval on other installations.
 | App and model delivery | Selected automatic delivery paths disabled | Blocks three app sync/update helpers and the background-update service. Shared package tools, appbinary-manager and manual firmware updates remain enabled; this does not prevent privileged firmware from reinstalling an app. |
 | HDMI-CEC / Anynet+ and ARC/eARC | Kept enabled | CEC handles device power and remote commands. ARC/eARC sends audio to the soundbar. |
 | eMudhra / emSign trust roots | Four selected roots removed | Samshush filters these roots from 11 certificate files and leaves other certificates intact. Embedded app trust stores and cached certificates are unaffected. |
-| Automatic firmware updates | Auto Update off; update manually | Check compatibility before installing firmware. An update can reset the changes or patch the root exploit. |
+| Automatic firmware updates | Keep Auto Update off and check compatibility before updating manually | An update can reset Samshush changes. Samsung can still show an [OS upgrade reminder at power-on](https://www.samsung.com/sg/support/tv-audio-video/how-to-upgrade-the-os-on-a-samsung-smart-tv/). |
 | Home layout and startup | Optional native presets | An Apple TV-only row simplifies Samsung’s existing interface. The full-screen replacement below is separate; its Samsung Home fallback retains the original row. |
-| Full-screen shortcut Home | Optional replacement applied | Open Apple TV, HDMI ports, Settings and Art over a Monet background. Back returns to Samsung Home. Optional weather shows current conditions, today’s high/low and four six-hour forecasts. |
+| Full-screen shortcut Home | Optional replacement applied | Open Apple TV, HDMI ports, Settings and Art with optional weather. Home restores tile focus on return. Back from the main row opens Samsung Home. |
+| Home and Art history | Highlight Art Mode and press Up | Review up to 72 hours of local events, including Art requests and any app status or memory changes Tizen reports to Home. No diagnostic data leaves the TV. |
 | Art and the Spotlight screensaver | Optional quiet hours and automatic Art Mode | Choose when full-screen Art should put the Frame in standby. To replace Samsung’s idle Spotlight screensaver with artwork throughout the day, enable `--spotlight-art`. |
 | Settings, manual Art Mode, playback, browser, Netflix, networking, One Connect and DRM | Kept enabled | These provide the TV’s core functions. Preserve their shared runtimes and unrelated trust certificates. |
 
@@ -129,6 +130,18 @@ Optionally replace the default SmartHub noise with a custom home screen
 
 When building an update, use `--weather-from-widget PATH` to keep the previous
 signed widget's weather settings without looking up your location again.
+
+In Home 0.7.0, highlight **Art Mode** and press **Up** to see the
+[event history](AGENTS.md#home-and-art-mode-diagnostics). Use Up and Down to browse
+in TV time. Press Back to return to Art Mode's tile. The newest 128 events expire
+after 72 hours. If Home is suspended or closed, it removes expired events the
+next time it runs. If storage is unavailable, the history lasts only in memory.
+
+Home records its own launches and errors plus the Tizen status changes it receives
+for Art, Spotlight, Samsung Home and Software Update. A deactivation can be normal.
+Home can miss events while asleep and has no access to system crash logs.
+For a wake incident, also check **Support → Device Care → Self Diagnosis → Power**
+if available.
 
 An orange microphone appears to the left of the clock while the TV reports its
 built-in microphone is capturing audio. Home shows nothing there when the input

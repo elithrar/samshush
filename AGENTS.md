@@ -174,6 +174,45 @@ Expired weather hides the whole display.
 resources and a matching applied Home journal before the SDK replacement, then
 verifies the new resources and unchanged journal. Retain both private packages.
 
+### Home and Art Mode diagnostics
+
+Home 0.7.0 cancels pending callbacks and ignores remote input while hidden, even
+between pagehide and visibility changes. It restores the selected tile on
+return and recovers lost focus after a system overlay. The widget cannot
+redirect the physical Home button when Tizen does not bring it forward or
+undo an input change or launch already sent to Tizen.
+After Tizen accepts an Art launch, Home ignores
+repeat Art presses for one second or until Home hides, whichever comes first.
+Back remains available after acceptance. A rejection allows an immediate retry.
+
+Highlight Art Mode and press Up to open the history. Back closes the history.
+The main row retains the Samsung Home fallback. In Web Inspector,
+`LauncherDiagnostics.read()` returns the newest events first, the persistence
+state and the registered sources. The footer counts registrations for seven
+specific [app status listeners](https://developer.samsung.com/smarttv/develop/api-references/tizen-web-device-api-references/application-api.html)
+and one [memory listener](https://developer.samsung.com/smarttv/develop/api-references/tizen-web-device-api-references/systeminfo-api.html).
+Registration does not guarantee event delivery. A status change alone cannot
+prove a crash, popup, power cycle or successful switch to full-screen Art.
+
+`samshush.homeEvents.v1` stores up to 128 entries for 72 hours by TV clock.
+UTC timestamps reflect receipt time. The history records only allowlisted
+event kinds and optional numeric Art rejection codes. There is no upload.
+Expiry runs on a timer and on read, launch and resume. While Home is suspended
+or closed, physical deletion waits until it runs again. Storage failure falls
+back to memory. Home imports a valid recent 0.6.3 failure and maintains
+`samshush.lastArtFailure` for the latest retained rejection or timeout. A hide
+before the reply is an interruption, never a confirmed failure.
+
+Record the exact popup and whether it followed the remote power button,
+Spotlight or the Home shortcut. Home cannot see failures inside the native
+Art app. For wake incidents, check Support → Device Care → Self Diagnosis →
+Power when available. [Samsung's testing FAQ](https://developer.samsung.com/smarttv/develop/faq/application-testing.html)
+explains the limits on system logs over SDB.
+Auto Update controls automatic installation. [Samsung documents power-on OS
+upgrade reminders](https://www.samsung.com/sg/support/tv-audio-video/how-to-upgrade-the-os-on-a-samsung-smart-tv/)
+even with that setting off. Preserve manual updates and do not send blind
+remote commands to dismiss a prompt.
+
 ### Home microphone indicator
 
 Home 0.5.0 reads a trusted, read-only Tizen DataControl MAP from

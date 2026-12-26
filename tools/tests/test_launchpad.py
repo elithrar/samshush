@@ -105,6 +105,7 @@ class LaunchpadTests(unittest.TestCase):
             "styles.css": b"body { background: black; }",
             "ui.js": b"window.testUI = true;",
             "device.js": b"window.testDevice = true;",
+            "diagnostics.js": b"window.testDiagnostics = true;",
             "time-controls.js": b"window.testSchedule = true;",
             "sources.js": b"window.testSources = true;",
             "microphone.js": b"window.testMicrophone = true;",
@@ -239,7 +240,16 @@ class LaunchpadTests(unittest.TestCase):
         identity, files = launchpad.signed_widget_resources(self.widget, previous=True)
         self.assertEqual(identity.app, "Gxqk7W2na5.Shortcuts")
         self.assertEqual(files, previous)
-        before_icons = self.resources.copy()
+        before_diagnostics = self.resources.copy()
+        del before_diagnostics["diagnostics.js"]
+        write_widget(self.widget, signed_members(before_diagnostics))
+        self.assertEqual(
+            launchpad.signed_widget_resources(self.widget, previous=True)[1],
+            before_diagnostics,
+        )
+        with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected"):
+            launchpad.verify_widget(self.widget, self.source)
+        before_icons = before_diagnostics.copy()
         del before_icons["weather-icons.svg"]
         write_widget(self.widget, signed_members(before_icons))
         self.assertEqual(
@@ -270,6 +280,7 @@ class LaunchpadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             launchpad.verify_widget(self.widget, self.source)
         for changed in (
+            before_icons | {"diagnostics.js": self.resources["diagnostics.js"]},
             previous | {"config.xml": MANIFEST},
             previous | {launchpad.WEATHER_CONFIG: b"{}"},
             self.resources | {"config.xml": LEGACY_MANIFEST},
