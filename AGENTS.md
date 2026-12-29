@@ -79,10 +79,12 @@ and device identifiers.
 | `service-audit` | Read all system service/unit-file listings, profile and investigation dependencies, app registrations, native/managed process identities and selected presence settings. No app launch, media/packet capture or settings write. |
 | `debloat-audit` | Read optional-app registrations, dependencies, process identities and game-model/config metadata without capturing screen frames. |
 | `packages check-registrations` | Read owner AppIDs with the ordinary Samsung SDK. Exit 1 means a selected AppID appeared, 0 means none appeared in the list, and 2 means the check failed. |
-| `apps apply/status/verify/restore --group GROUP` | Control a profile app group with its own journal; CLI help lists available groups. |
+| `apps apply/status/verify/restore/repair --group GROUP` | Control or repair a profile app group with its own journal; `repair` reasserts drifted disable flags and stops selected survivors without rewriting the original journal or guards. |
 | `services GROUP apply/status/restore` | Control a profile runtime group with its own journal; CLI help lists available groups. |
 | `certificates apply/status/restore` | Overlay 11 verified certificate files in a separate journal, removing four emSign roots without disturbing voice state. Current boot only. |
 | `auto-update status/disable/restore` | Read or set the native Auto Update option; preserve its original value and leave manual updater services intact. |
+| `update-audit` | Read SWU/notification services, process identities, app flags, vconf keys, notification settings and stored entries; no writes or launches. |
+| `update-prompts status/apply/restore` | Use the Data Provider notification interface to set or restore `allow_to_notify` and `pop_up_notification` for four SWU UI apps; journaled and reversible. |
 | `home inspect/install/status/remove` | Optional startup preferences (`install --startup-only`) or Apple TV shortcut row (`--apple-tv-only` on each command). Separate persistent journals; native Home is retained. |
 | `launchpad inspect/install/update/launch/activate/status/restore` | Separate full-screen app. Install requires a signed matching widget; activation assigns Home only after native action/fallback checks. Restore reinstates the original Home assignment and leaves the app installed. |
 | `quiet-hours inspect/set/status/remove` | Schedule standby for full-screen Art on the supported Frame Pro. Use `set --start HH:MM --end HH:MM` to install or change the daily window. Add `--spotlight-art` to open Art whenever the Spotlight screensaver is active. |
@@ -556,6 +558,8 @@ packages passed registration, path and process-absence checks. The original
 receipt and backup remain intact. Their installation history confirms separate
 reinstalls, so do not describe removal alone as persistent prevention.
 
+On 2026-12-29 `com.samsung.tv.screen-analysis-dbmgr-nb` had returned again and blocked startup reinstall. A fresh returned-package backup was prepared in `.local/backups/packages-returned-20261229`, host-verified and removed through the journaled package command; all six packages passed status afterward and the startup hook was reinstalled.
+
 On the November 7 quiet-hours preflight, the privacy worker had finished all
 enrolled runtime groups on a new boot. Its package check reported
 `com.samsung.tv.screen-analysis-dbmgr-nb` registered again. The worker recorded
@@ -606,6 +610,23 @@ six assessed AppIDs for owner UID 5001, and the public application lookup
 returned HTTP 404 for the removed ID. File cleanup, process absence and reboot
 persistence remain unverified for this removal.
 
+## Update prompt notifications
+
+The updater prompt is created by `SWUAutoUpgrade` through `libnotification` using the default text in `/usr/apps/org.tizen.tv.swu/bin/global_notification/updateInfo.xml`. `data-provider-master` applies the per-app policy from `/opt/dbspace/.notification.db`; the generic notification app displays it. The SWU UI apps (`org.tizen.tv.swu`, `org.tizen.tv.swu-update-details`, `org.tizen.tv.swu-standalone` and `org.tizen.tv.swu-voice-notification`) are separate from the updater daemons and package.
+
+`update-prompts apply` calls the supported Data Provider method `org.tizen.data_provider_noti_service.update_noti_setting` for the four SWU app IDs with UID 5001. It saves the original package, app ID and settings to root-owned `/opt/usr/home/owner/share/frame-update-prompts-v1`, sets only `allow_to_notify=0` and `pop_up_notification=0`, checks readback and keeps DND, visibility, lock-screen and other apps intact. It uses `/run/frame-runtime-v1.lock`, rejects missing or malformed readback and external drift, resumes a matching incomplete journal, and rolls back a partial failure. `update-prompts restore` preflights every row and restores the exact saved values; it retains the audit journal. `update-prompts status` reports the live setting and journal phase. The journal is persistent, so a restart must be checked with `update-prompts status` and `update-audit` rather than reapplied automatically.
+
+The native `db/notification_service/allow_all_notification` setting is not a master gate for local updater notifications: firmware code uses it for push-service defaults and the notification settings UI. The SWU app-notification control only suppresses notifications emitted through the Data Provider; direct SWU windows, firmware-update survival and a future build changing the app IDs are not covered.
+
+When the owner separately authorizes disabling general notifications and automatic/scheduled update checks, use the separate profile groups:
+
+- `update-automation`: masks `swu-auto-upgrade.timer`, `swu-auto-upgrade.path`, `swu-auto-upgrade.service` and `org.tizen.tv.swu.otascheduler.otascheduler.busname` with `services update-automation apply`, stopping automatic and scheduled SWU execution. Keep `swu-verifier-tv.service`, `swu-core-tv.service`, `swu-service.service`, `swu-standalone` and the manual `org.tizen.tv.swu` app available. Auto Update remains at its saved `0` value.
+- `notifications`: disable native apps `com.samsung.tv.notification-app` and `com.samsung.tv.notification-serviceapp` with `apps apply --group notifications`, then mask `com.samsung.tv.notification-app.path`, `com.samsung.tv.notification-app.service`, `com.samsung.tv.notification-serviceapp.service` and `global-notif-service.service` with `services notifications apply`. This removes routine notifications, push/event notices and notification-center banners while leaving Home, Art, networking and manual updates enabled.
+
+Do not disable the SWU package, core/verifier services or manual updater to hide prompts. Restore each group with its matching `restore` command. `apps repair` exists for vendor package updates that re-enable an app flag: it reasserts missing disable flags for a completed journal, stops selected survivors and retains original journal/guards.
+
+On 2026-12-29 the supported TV applied the per-app SWU policy (`allow_to_notify=0`, `pop_up_notification=0` for all four SWU rows); Home-to-Art and standby-to-wake checks showed no stored SWU notification. The owner then manually rebooted: the SWU rows persisted, but the boot hook failed at visual-analysis/health and rolled back part of the runtime set. The health group stop needed a bounded stop (`stop_grace_seconds=20`) and restore handling for an already `activating` auto-restart unit; after those fixes all runtime groups were applied, the hook was reinstalled with `notifications` and `update-automation`, `startup run` passed on the current boot, and Art quiet hours (`22:00–07:00`, `--spotlight-art`) were restored. The returned `com.samsung.tv.screen-analysis-dbmgr-nb` package was backed up via `packages prepare-returned` to `.local/backups/packages-returned-20261229` and removed again. A vendor package update had re-enabled `com.samsung.tv.aov-dashboard`; `apps repair` re-disabled it and all 25 voice app flags and launch denials then passed. `service-audit`, `update-audit`, `startup status`, `quiet-hours status` and `launchpad status` passed on the current boot. The exact OS upgrade prompt was not triggered, and the updated startup hook has not yet been observed on a fresh reboot; do not claim a controlled prompt-suppression proof or a fresh-boot test for the new hook.
+
 ## Recovery and repeat runs
 
 - Inspect before retrying after a timeout: the outcome is unknown. Do not start a
@@ -629,6 +650,10 @@ persistence remain unverified for this removal.
   Verify each restored layer.
 - `apps restore` retains an audit journal. A new apply deliberately refuses it;
   archive it only after verifying restoration and saving the evidence locally.
+- If a vendor package update re-enables one selected app in a completed journal,
+  run `apps repair` (or `apps repair --group GROUP`) to reassert missing disable
+  flags and stop selected survivors, then run `apps status` and `apps verify`.
+  Repair retains the original journal and startup guards.
 - A full reboot clears `/run` controls. The optional startup hook reapplies its
   enrolled scopes. Native app flags/guards and the update
   preference use persistent storage; survival across a firmware update is not

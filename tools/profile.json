@@ -274,7 +274,8 @@
         "samsunghealth-service-tv.service",
         "samsunghealth-service-tv-eventd.service",
         "samsunghealth-service-tv-path-activation.service"
-      ]
+      ],
+      "stop_grace_seconds": 20
     },
     "tv-plus": {
       "application_ids": [
@@ -427,6 +428,33 @@
       "purpose": "Stop separate Wi-Fi motion and user-awareness services.",
       "tradeoffs": "Presence-based automatic dimming, power saving and Art wake can be lost. Manual Art Mode and networking are retained."
     },
+    "notifications": {
+      "application_ids": [
+        "com.samsung.tv.notification-app",
+        "com.samsung.tv.notification-serviceapp"
+      ],
+      "systemd_units": [
+        "com.samsung.tv.notification-app.path",
+        "com.samsung.tv.notification-app.service",
+        "com.samsung.tv.notification-serviceapp.service",
+        "global-notif-service.service"
+      ],
+      "purpose": "Disable the generic notification viewer/service and global network notification daemon separately from the SWU notification policy.",
+      "tradeoffs": "Routine notifications, Samsung push/event notices and notification-center banners are unavailable. Home, Art, networking, manual updates and other apps are untouched.",
+      "stop_grace_seconds": 10
+    },
+    "update-automation": {
+      "application_ids": [],
+      "systemd_units": [
+        "swu-auto-upgrade.timer",
+        "swu-auto-upgrade.path",
+        "swu-auto-upgrade.service",
+        "org.tizen.tv.swu.otascheduler.otascheduler.busname"
+      ],
+      "purpose": "Stop automatic and scheduled SWU checks/upgrade scheduling while keeping manual update UI, core SWU service and verifier available.",
+      "tradeoffs": "Automatic and scheduled firmware update checks/installations are unavailable. Manual Software Update and standalone USB/SWU UI services remain enabled; firmware updates can change these units.",
+      "stop_grace_seconds": 10
+    },
     "samsung-service-updates": {
       "application_ids": [
         "com.samsung.tizen.samsung-service-manager"
@@ -517,6 +545,26 @@
     "home_controls": "Sleep and Wake under Art Mode edit the installed CLI schedule in one-hour steps.",
     "home_sources": "Read-only HDMI source and CEC names for Home 0.4.0; nonce-matched mailbox, bounded child process and Blu-ray fallback on HDMI 2.",
     "verification": "Verified Samsung Spotlight to full-screen Art outside quiet hours on this build. Prior device tests verified native HDMI input, Art-to-standby transitions, both Home selectors and CLI readback. Movie playback position and fresh-boot startup remain unverified."
+  },
+  "update_prompts": {
+    "command": "update-prompts status|apply|restore",
+    "package": "com.samsung.tv.swu-ui",
+    "application_ids": [
+      "org.tizen.tv.swu",
+      "org.tizen.tv.swu-update-details",
+      "org.tizen.tv.swu-standalone",
+      "org.tizen.tv.swu-voice-notification"
+    ],
+    "uid": 5001,
+    "journal": "/opt/usr/home/owner/share/frame-update-prompts-v1",
+    "interface": "org.tizen.data_provider_service /org/tizen/data_provider_service org.tizen.data_provider_noti_service.get_setting_by_app_id and update_noti_setting",
+    "settings": {
+      "allow_to_notify": 0,
+      "pop_up_notification": 0
+    },
+    "preserved": "Manual update app and services, other notification settings and SWU/power/network state remain enabled.",
+    "restore": "update-prompts restore",
+    "limits": "Suppresses Tizen notifications emitted by SWU apps through the Data Provider. Direct SWU windows are unchanged. Firmware updates can reset notification settings; a reboot check is required after firmware changes."
   },
   "automatic_updates": {
     "key": "db/menu/support/softwareupdate/autoupdate",

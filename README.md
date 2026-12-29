@@ -93,6 +93,9 @@ Optional controls still require the owner’s approval on other installations.
 | HDMI-CEC / Anynet+ and ARC/eARC | Kept enabled | CEC handles device power and remote commands. ARC/eARC sends audio to the soundbar. |
 | eMudhra / emSign trust roots | Four selected roots removed | Samshush filters these roots from 11 certificate files and leaves other certificates intact. Embedded app trust stores and cached certificates are unaffected. |
 | Automatic firmware updates | Keep Auto Update off and check compatibility before updating manually | An update can reset Samshush changes. Samsung can still show an [OS upgrade reminder at power-on](https://www.samsung.com/sg/support/tv-audio-video/how-to-upgrade-the-os-on-a-samsung-smart-tv/). |
+| OS upgrade and software update prompts | Optional `update-prompts apply` hides updater notifications through the TV's Data Provider; restore with `update-prompts restore` | The updater posts its banner through the general notification framework. Disabling notification eligibility for the four Samsung Software Update apps suppresses that banner without changing Auto Update, stopping manual update services or removing manual updates. Other notifications from those SWU apps are also hidden. Direct SWU windows and firmware updates are outside this control. |
+| Automatic and scheduled firmware update checks | Optional `services update-automation apply` | Masks the SWU auto-upgrade timer, path, service and D-Bus scheduler so automatic/scheduled checks and upgrades do not run. The manual Software Update UI, core SWU service and verifier stay enabled. |
+| Samsung notification service and notices | Optional `services notifications apply` and `apps apply --group notifications` | Disables the generic notification viewer, notification push service, path trigger and global network notice daemon, and blocks their native app flags. Routine banners, warnings and Samsung notices are unavailable; Home, Art, networking and manual updates stay enabled. |
 | Home layout and startup | Optional native presets | An Apple TV-only row simplifies Samsung’s existing interface. The full-screen replacement below is separate; its Samsung Home fallback retains the original row. |
 | Full-screen shortcut Home | Optional replacement applied | Open Apple TV, HDMI ports, Settings and Art with optional weather. Home restores tile focus on return. Back from the main row opens Samsung Home. |
 | Home and Art history | Highlight Art Mode and press Up | Review up to 72 hours of local events, including Art requests and any app status or memory changes Tizen reports to Home. No diagnostic data leaves the TV. |
@@ -166,6 +169,19 @@ Apple TV can keep playing through 10 PM. If you finish watching and switch to Ar
 To open Art automatically whenever Samsung's Spotlight screensaver appears, add `--spotlight-art` to the `set` command. Outside quiet hours the artwork stays on screen. During quiet hours the worker waits for full-screen Art and then requests standby. Use `--no-spotlight-art` with the same hours to turn off the automatic switch. A new installation starts with automatic switching off. Later schedule edits retain your choice.
 
 With quiet hours installed, the custom Home screen shows **Sleep** and **Wake** below Art Mode. Press Down from Art Mode to select Sleep, then Down again for Wake. Left and Right change the selected time by one hour. The CLI and Home use the same schedule.
+
+## Update prompt notifications (optional)
+
+On the supported Frame Pro, Samsung's Software Update daemon can post an upgrade banner through the general notification system even when Auto Update is off. The provider setting below suppresses notifications and pop-ups only for the four apps in Samsung's `com.samsung.tv.swu-ui` package:
+
+```sh
+uv run --project tools tools/frame.py --tv 192.0.2.10 --callback-host 192.0.2.20 update-prompts apply
+uv run --project tools tools/frame.py --tv 192.0.2.10 --callback-host 192.0.2.20 services update-automation apply
+uv run --project tools tools/frame.py --tv 192.0.2.10 --callback-host 192.0.2.20 services notifications apply
+uv run --project tools tools/frame.py --tv 192.0.2.10 --callback-host 192.0.2.20 apps apply --group notifications
+```
+
+The separate optional groups stop automatic/scheduled updater execution and disable the Samsung notification viewer/service and global notice daemon. The core manual SWU app/service/verifier and Auto Update off/on setting are left intact. `update-prompts status` reads the effective SWU settings; `update-prompts restore` returns the four SWU app notification rows to their saved values. `services update-automation restore`, `services notifications restore` and `apps restore --group notifications` undo those separate groups. The separate `update-audit` command reads the updater services, notification settings and stored notification entries without changing them. This control does not prevent a dedicated SWU window or a firmware update from resetting the setting; see [AGENTS.md](AGENTS.md#update-prompt-notifications) for the mechanism, journal and verification limits.
 
 ## Optional package removal
 

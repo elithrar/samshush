@@ -120,7 +120,7 @@ def render_service_audit():
 
 def render_apps(action, *, sound_sensor=False, group=None):
     """Preserve the deployed native-app journal and exact owner context."""
-    if action not in ("apply", "status", "restore", "verify"):
+    if action not in ("apply", "status", "restore", "verify", "repair"):
         raise ValueError("Unknown app action")
     prefix = device_scripts.APP_PREFIX
     for token, name in (
@@ -217,6 +217,10 @@ def main():
         "service-audit",
         help="Read service inventory, activation dependencies, app registrations and process identities",
     )
+    sub.add_parser(
+        "update-audit",
+        help="Read update/notification services, settings, app flags and stored notifications",
+    )
     boot = sub.add_parser(
         "startup", help="Reapply currently selected runtime controls after boot"
     )
@@ -270,7 +274,9 @@ def main():
         "apps",
         help="Persistent native app flags; restore also removes recorded startup guards",
     )
-    apps.add_argument("operation", choices=("apply", "status", "verify", "restore"))
+    apps.add_argument(
+        "operation", choices=("apply", "status", "verify", "restore", "repair")
+    )
     apps.add_argument(
         "--group",
         choices=[
@@ -292,6 +298,11 @@ def main():
         "auto-update", help="Read, disable or restore native automatic firmware updates"
     )
     updater.add_argument("operation", choices=("status", "disable", "restore"))
+    prompt_control = sub.add_parser(
+        "update-prompts",
+        help="Suppress SWU update notifications through the notification provider; preserve manual updates",
+    )
+    prompt_control.add_argument("operation", choices=("status", "apply", "restore"))
     home_control = sub.add_parser(
         "home", help="Optional native Home startup preferences or Apple TV shortcut row"
     )
@@ -533,6 +544,8 @@ def main():
             script = device_scripts.VOICE_AUDIT
         elif args.action == "service-audit":
             script = render_service_audit()
+        elif args.action == "update-audit":
+            script = device_scripts.UPDATE_AUDIT.replace("@@BUILD@@", policy()["build"])
         elif args.action == "debloat-audit":
             script = device_scripts.DEBLOAT_AUDIT.replace(
                 "@@BUILD@@", policy()["build"]
@@ -545,6 +558,10 @@ def main():
             )
         elif args.action == "auto-update":
             script = device_scripts.AUTO_UPDATE.replace(
+                "@@BUILD@@", policy()["build"]
+            ).replace("@@MODE@@", args.operation)
+        elif args.action == "update-prompts":
+            script = device_scripts.UPDATE_PROMPTS.replace(
                 "@@BUILD@@", policy()["build"]
             ).replace("@@MODE@@", args.operation)
         elif args.action == "home":

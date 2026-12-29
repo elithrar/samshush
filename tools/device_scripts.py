@@ -227,7 +227,27 @@ restore() {
         if ! systemctl daemon-reload; then errors=1; fi
         while IFS=$'\t' read -r unit was_active; do
             if [[ $was_active == active || $was_active == activating ]]; then
-                if ! systemctl start "$unit" || ! systemctl is-active --quiet "$unit"; then
+                current_state=$(systemctl show "$unit" -p ActiveState --value 2>/dev/null) || current_state=unknown
+                if [[ $was_active == active && $current_state == active ]] ||
+                   [[ $was_active == activating && ( $current_state == active || $current_state == activating ) ]]; then
+                    continue
+                fi
+                if [[ $was_active == activating ]]; then
+                    # A unit in auto-restart can make a blocking start wait until
+                    # its timer expires. Queue the start and verify the state.
+                    if ! systemctl start --no-block "$unit"; then
+                        echo "RESTART FAILED $unit" >&2; errors=1; continue
+                    fi
+                    for ((i=0; i<20; i++)); do
+                        current_state=$(systemctl show "$unit" -p ActiveState --value 2>/dev/null) || current_state=unknown
+                        [[ $current_state == active || $current_state == activating ]] && break
+                        sleep 0.1
+                    done
+                    if [[ $current_state != active && $current_state != activating ]]; then
+                        echo "RESTART FAILED $unit" >&2; errors=1
+                    fi
+                elif ! systemctl start "$unit" ||
+                     [[ $(systemctl show "$unit" -p ActiveState --value 2>/dev/null) != active ]]; then
                     echo "RESTART FAILED $unit" >&2; errors=1
                 fi
             fi
@@ -544,6 +564,40 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 if [[ $MODE == restore ]]; then restore; exit 0; fi
+if [[ $MODE == repair ]]; then
+ [[ -f $STATE/complete && -f $STATE/before.tsv && ! -e $STATE/restored.tsv ]] || fail 'No completed app journal'
+ verify_guards || fail 'Startup guards changed; refusing repair'
+ repaired=0
+ while IFS=$'\t' read -r app before pid exe; do
+  if [[ $(flag "$app") != true ]]; then
+   set_flag "$app" true || fail "Repair disable failed: $app"
+   echo "RE-DISABLED $app"
+   repaired=$((repaired + 1))
+  fi
+ done < "$STATE/before.tsv"
+ while IFS=$'\t' read -r app before pid exe; do
+  state=$(app_launcher -r "$app" -u 5001 2>&1) || true
+  if [[ $state == 'result: running' ]]; then
+   current=$(query_pid "$app") || fail "Cannot query PID: $app"
+   matches_process "$current" "$exe" || fail "Unexpected running executable: $app"
+   aul_test term_pid_without_restart "$current" || true
+  fi
+ done < "$STATE/before.tsv"
+ sleep 3
+ while IFS=$'\t' read -r app before pid exe; do
+  state=$(app_launcher -r "$app" -u 5001 2>&1) || true
+  if [[ $state == 'result: running' ]]; then
+   current=$(query_pid "$app") || fail "Cannot query PID: $app"
+   matches_process "$current" "$exe" || fail "Unexpected running executable: $app"
+   kill -TERM "$current" || fail "Termination failed: $app"
+  fi
+ done < "$STATE/before.tsv"
+ sleep 3
+ verify_flags || fail 'Flag readback failed after repair'
+ verify_absent || fail 'Selected process survived repair'
+ echo "REPAIRED $repaired persistent app flag(s); original journal and guards retained"
+ exit 0
+fi
 [[ $MODE == apply && ! -e $STATE ]] || fail 'Unexpected action or existing journal'
 before_rows=''
 while read -r app; do
@@ -947,4 +1001,368 @@ for key in db/userpresence/auto_dimming db/menu/system/auto_screen_dimming db/sm
  vconftool get "$key" || printf 'UNAVAILABLE %s\n' "$key"
 done
 echo 'SERVICE AUDIT COMPLETE: inventory is not a privacy or capture-denial verdict'
+"""
+
+
+UPDATE_AUDIT = r"""#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+[[ $(id -u) == 0 ]] || exit 1
+grep -Fxq 'BUILD_ID=@@BUILD@@' /etc/os-release || exit 1
+echo 'UPDATE AND NOTIFICATION AUDIT: read-only; no launches, settings changes or network'
+printf 'BOOT_ID='; cat /proc/sys/kernel/random/boot_id
+echo 'UPDATE AND NOTIFICATION UNIT STATE'
+systemctl show \
+ swu-auto-upgrade.service swu-auto-upgrade.path swu-auto-upgrade.timer \
+ swu-core-tv.service swu-service.service swu-verifier-tv.service swu-verifier-tv.timer \
+ swu-standalone.service swu-standalone.target \
+ org.tizen.tv.swu.core.TV.busname org.tizen.tv.swu.otascheduler.otascheduler.busname \
+ org.tizen.tv.swu.service.servicemanager.busname org.tizen.tv.swu.verifier.TV.busname \
+ com.samsung.tv.notification-app.path com.samsung.tv.notification-app.service \
+ com.samsung.tv.notification-serviceapp.service global-notif-service.service \
+ reminder-service.service org.tizen.tv.reminder.service.busname \
+ device-policy-syspopup.service \
+ -p Id -p LoadState -p ActiveState -p SubState -p MainPID -p UnitFileState -p FragmentPath -p TriggeredBy -p Triggers || true
+echo 'UPDATE AND NOTIFICATION PROCESSES'
+for proc in /proc/[0-9]*; do
+ exe=$(readlink "$proc/exe" 2>/dev/null) || continue
+ cmd=$(tr '\0' ' ' < "$proc/cmdline" 2>/dev/null || true)
+ case "$exe $cmd" in
+  *SWU*|*swu*|*global-notif*|*global_notif*|*NotificationApp*|*NotificationServiceApp*|*notification-app*|*notification-serviceapp*|*reminder-service*|*Reminder.dll*)
+   printf 'PROCESS PID=%s EXE=%s CMD=%s\n' "${proc##*/}" "$exe" "$cmd";;
+ esac
+done
+echo 'APP REGISTRATIONS'
+DB=/opt/dbspace/.pkgmgr_parser.db
+if [[ -f $DB ]]; then
+ sqlite3 -readonly -header -column "$DB" "SELECT app_id,app_disable,app_exec FROM package_app_info WHERE app_id LIKE '%swu%' OR app_id LIKE '%notification%' OR app_id LIKE '%reminder%' OR app_id LIKE '%alert-syspopup%' OR app_id LIKE '%home-notification%' ORDER BY app_id;" || true
+else
+ echo 'PACKAGE DATABASE MISSING'
+fi
+echo 'UPDATE AND NOTIFICATION VCONF KEYS'
+for key in \
+ db/menu/support/softwareupdate/autoupdate \
+ db/menu/support/softwareupdate/preupdate_consent \
+ db/menu/support/softwareupdate/enabled \
+ db/menu/support/softwareupdate/upgrade_version \
+ db/menu/support/softwareupdate/block_standby_scan \
+ db/menu/support/softwareupdate/enable_standaloneOTN \
+ db/menu/support/softwareupdate/was_upgrade \
+ db/menu/support/softwareupdate/was_successfull_upgrade \
+ db/menu/support/softwareupdate/use_cellular_int \
+ db/menu/support/softwareupdate/oobe_state \
+ db/menu/support/softwareupdate/upgrade_verified_successfully \
+ db/menu/support/softwareupdate/hashverifier_result \
+ db/menu/support/softwareupdate/last_successful_update_info \
+ db/menu/support/softwareupdate/ext_app_client_id \
+ db/menu/support/softwareupdate/selectedSubmodel \
+ db/menu/support/softwareupdate/flashedSubmodel \
+ db/menu/support/softwareupdate/isAnySubmodel \
+ db/menu/support/softwareupdate/ext_app_verification_result \
+ db/menu/time-to-take-action \
+ db/notification_service/allow_all_notification \
+ db/notification_service/allow_sound \
+ db/notification/noti_count \
+ db/notification-service/reset \
+ db/menu/smart_hub/ontvsetting/automatic_notifications \
+ db/menu/support/use_mode db/menu/maintenance_mode \
+ db/ep-common/otn_onetime_update db/reminder/record/timerid \
+ memory/global-notification/visualize \
+ memory/menu/support/softwareupdate/notification_popup_user_response \
+ memory/menu/support/softwareupdate/autoupdate_status \
+ memory/menu/support/softwareupdate/autoupgrade_trigger \
+ memory/menu/support/softwareupdate/current_version \
+ memory/menu/support/softwareupdate/newest_version \
+ memory/menu/support/softwareupdate/is_swu_in_monopoly_mode \
+ memory/menu/support/softwareupdate/show_background_update_progress; do
+ vconftool get "$key" || printf 'UNAVAILABLE %s\n' "$key"
+done
+echo 'NOTIFICATION DATABASE'
+NDB=/opt/dbspace/.notification.db
+if [[ -f $NDB ]]; then
+ stat -c 'stat %u:%g:%a %s %n' "$NDB"
+ sqlite3 -readonly "$NDB" 'PRAGMA user_version;' || true
+ echo '-- notification_setting (update and notification apps)'
+ sqlite3 -readonly -header -column "$NDB" "SELECT * FROM notification_setting WHERE package_name IN ('com.samsung.tv.swu-ui','com.samsung.tv.notification-app','com.samsung.tv.notification-serviceapp','com.samsung.tv.coba.home-notification','org.tizen.reminder') OR app_id LIKE '%swu%' OR app_id LIKE '%notification%' OR app_id LIKE '%reminder%' ORDER BY uid, package_name, app_id;" || true
+ echo '-- notification_system_setting'
+ sqlite3 -readonly -header -column "$NDB" 'SELECT * FROM notification_system_setting;' || true
+ echo '-- dnd_allow_exception'
+ sqlite3 -readonly -header -column "$NDB" 'SELECT * FROM dnd_allow_exception;' || true
+ echo '-- noti_list'
+ sqlite3 -readonly -header -column "$NDB" 'SELECT priv_id,type,pkg_id,caller_app_id,launch_app_id,app_label,title_key,b_text,b_key,tag,time,insert_time FROM noti_list ORDER BY priv_id;' || true
+else
+ echo 'NOTIFICATION DATABASE MISSING'
+fi
+echo 'NOTIFICATION APPLICATION DATA FILES'
+find /opt/usr/home/owner /home/owner /opt/dbspace -maxdepth 3 \( -name '.notification*' -o -name 'notification*' \) -print 2>/dev/null | sort -u || true
+for db in /opt/usr/home/owner/share/.notification/.notification-serviceapp.db /home/owner/share/.notification/.notification-serviceapp.db; do
+ if [[ -f $db ]]; then
+  echo "SERVICEAPP DATABASE $db"
+  stat -c 'stat %u:%g:%a %s %n' "$db"
+  sqlite3 -readonly "$db" '.tables' || true
+  sqlite3 -readonly "$db" '.schema' || true
+  sqlite3 -readonly -header -column "$db" 'SELECT * FROM service_info ORDER BY service_id;' || true
+ fi
+done
+echo 'NOTIFICATION DBUS SETTINGS (read-only)'
+for app in org.tizen.tv.swu org.tizen.tv.swu-update-details org.tizen.tv.swu-standalone org.tizen.tv.swu-voice-notification com.samsung.tv.notification-app com.samsung.tv.notification-serviceapp; do
+ printf 'DBUS_SETTING %s ' "$app"
+ gdbus call --system --dest org.tizen.data_provider_service --object-path /org/tizen/data_provider_service --method org.tizen.data_provider_noti_service.get_setting_by_app_id "$app" 5001 2>&1 || true
+done
+echo 'SWU AND NOTIFICATION SETTINGS FILES'
+for path in /usr/share/notification/notification.ini /usr/apps/org.tizen.tv.swu/bin/global_notification/updateInfo.xml /run/user/5001/.swu-auto-upgrade-launch /mnt/backup/OS_UPGRADE_FLAG /opt/backup/OS_UPGRADE_FLAG; do
+ if [[ -e $path ]]; then stat -c 'exists %u:%g:%a %s %n' "$path"; else echo "absent $path"; fi
+done
+find /mnt/backup /mnt/systemrw /opt/usr/apps/org.tizen.tv.swu /opt/usr/share/org.tizen.tv.swu /home/owner/share /opt/usr/home/owner/share /run/user/5001 /tmp -maxdepth 5 -type f \( -name 'updateInfo.xml' -o -name 'UpdateInfo.xml' -o -name 'update_details.xml' -o -name 'UpdateDetails.xml' -o -name 'OOBEAckUpdateInfo.xml' -o -name '*notification*counter*' \) -print 2>/dev/null | sort -u || true
+echo 'UPDATE AND NOTIFICATION AUDIT COMPLETE: inventory is not a suppression verdict'
+"""
+
+
+UPDATE_PROMPTS = r"""#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+MODE='@@MODE@@'
+STATE=/opt/usr/home/owner/share/frame-update-prompts-v1
+LOCK=/run/frame-runtime-v1.lock
+BUILD='@@BUILD@@'
+PACKAGE=com.samsung.tv.swu-ui
+UID_OWNER=5001
+APPS=(
+ org.tizen.tv.swu
+ org.tizen.tv.swu-update-details
+ org.tizen.tv.swu-standalone
+ org.tizen.tv.swu-voice-notification
+)
+fail() { echo "ERROR: $*" >&2; exit 1; }
+[[ $(id -u) == 0 ]] || fail 'UID 0 required'
+grep -Fxq "BUILD_ID=$BUILD" /etc/os-release || fail 'Unexpected firmware'
+read_setting() {
+ local app=$1 raw parsed
+ raw=$(gdbus call --system --dest org.tizen.data_provider_service \
+  --object-path /org/tizen/data_provider_service \
+  --method org.tizen.data_provider_noti_service.get_setting_by_app_id "$app" "$UID_OWNER") || {
+   echo "Cannot read notification setting for $app: $raw" >&2; return 1
+ }
+ parsed=$(printf '%s\n' "$raw" | sed -n "s/.*('\([^']*\)', '\([^']*\)', \([0-9][0-9]*\), \([0-9][0-9]*\), \([0-9][0-9]*\), \([0-9][0-9]*\), \([0-9][0-9]*\), \([0-9][0-9]*\)).*/\1|\2|\3|\4|\5|\6|\7|\8/p")
+ [[ -n $parsed ]] || { echo "Unexpected notification setting response for $app: $raw" >&2; return 1; }
+ printf '%s\n' "$parsed"
+}
+load_setting() {
+ local app=$1 line
+ line=$(read_setting "$app") || return 1
+ IFS='|' read -r PKG APP ALLOW DND VIS POPUP LOCK_SCREEN APP_DISABLED <<< "$line"
+ [[ $PKG == "$PACKAGE" && $APP == "$app" ]] || {
+  echo "Unexpected SWU notification setting for $app: $line" >&2; return 1
+ }
+ local value
+ for value in "$ALLOW" "$DND" "$VIS" "$POPUP" "$LOCK_SCREEN" "$APP_DISABLED"; do
+  [[ $value =~ ^[0-9]+$ ]] || { echo "Invalid numeric setting for $app: $line" >&2; return 1; }
+ done
+}
+setting_line() {
+ local app=$1
+ load_setting "$app" || return 1
+ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$app" "$PKG" "$ALLOW" "$DND" "$VIS" "$POPUP" "$LOCK_SCREEN" "$APP_DISABLED"
+}
+write_setting() {
+ local app=$1 new_allow=$2 new_popup=$3
+ load_setting "$app" || return 1
+ [[ $DND == "$EXPECT_DND" && $VIS == "$EXPECT_VIS" && $LOCK_SCREEN == "$EXPECT_LOCK" ]] || {
+  echo "Other notification setting fields changed for $app" >&2; return 1
+ }
+ gdbus call --system --dest org.tizen.data_provider_service \
+  --object-path /org/tizen/data_provider_service \
+  --method org.tizen.data_provider_noti_service.update_noti_setting \
+  "$PACKAGE" "$app" "$new_allow" "$DND" "$VIS" "$new_popup" "$LOCK_SCREEN" "$UID_OWNER" >/dev/null || return 1
+ load_setting "$app" || return 1
+ [[ $ALLOW == "$new_allow" && $POPUP == "$new_popup" && $DND == "$EXPECT_DND" &&
+    $VIS == "$EXPECT_VIS" && $LOCK_SCREEN == "$EXPECT_LOCK" &&
+    $APP_DISABLED == "$EXPECT_DISABLED" ]] || {
+  echo "Notification setting readback mismatch for $app" >&2; return 1
+ }
+}
+show_status() {
+ local app line
+ for app in "${APPS[@]}"; do
+  if line=$(setting_line "$app"); then
+   printf 'SETTING\t%s\n' "$line"
+  else
+   return 1
+  fi
+ done
+}
+load_originals() {
+ [[ -f $STATE/apps.tsv && ! -L $STATE/apps.tsv ]] || fail 'Original setting journal missing'
+ local count=0 app pkg allow dnd vis popup lock app_disabled
+ while IFS=$'\t' read -r app pkg allow dnd vis popup lock app_disabled; do
+  [[ -n $app ]] || continue
+  [[ $pkg == "$PACKAGE" ]] || fail 'Invalid original setting journal'
+  for value in "$allow" "$dnd" "$vis" "$popup" "$lock" "$app_disabled"; do
+   [[ $value =~ ^[0-9]+$ ]] || fail 'Invalid numeric original setting'
+  done
+  count=$((count + 1))
+ done < "$STATE/apps.tsv"
+ [[ $count == ${#APPS[@]} ]] || fail 'Incomplete original setting journal'
+}
+original_for() {
+ local wanted=$1 app pkg allow dnd vis popup lock app_disabled
+ while IFS=$'\t' read -r app pkg allow dnd vis popup lock app_disabled; do
+  if [[ $app == "$wanted" ]]; then
+   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$app" "$pkg" "$allow" "$dnd" "$vis" "$popup" "$lock" "$app_disabled"
+   return 0
+  fi
+ done < "$STATE/apps.tsv"
+ return 1
+}
+current_matches_line() {
+ local current=$1 expected=$2
+ [[ $current == "$expected" ]]
+}
+current_is_original() {
+ local app=$1 current=$2 original
+ original=$(original_for "$app") || return 1
+ [[ $current == "$original" ]]
+}
+current_is_suppressed() {
+ local app=$1 current=$2 original oapp opkg oallow odnd ovis opopup olock odisabled capp cpkg callow cdnd cvis cpopup clock cdisabled
+ original=$(original_for "$app") || return 1
+ IFS=$'\t' read -r oapp opkg oallow odnd ovis opopup olock odisabled <<< "$original"
+ IFS=$'\t' read -r capp cpkg callow cdnd cvis cpopup clock cdisabled <<< "$current"
+ [[ $capp == "$oapp" && $cpkg == "$opkg" && $cdnd == "$odnd" && $cvis == "$ovis" &&
+    $clock == "$olock" && $cdisabled == "$odisabled" && $callow == 0 && $cpopup == 0 ]]
+}
+apply_desired() {
+ local app=$1
+ original=$(original_for "$app") || return 1
+ IFS=$'\t' read -r oapp opkg oallow odnd ovis opopup olock odisabled <<< "$original"
+ EXPECT_DND=$odnd EXPECT_VIS=$ovis EXPECT_LOCK=$olock EXPECT_DISABLED=$odisabled
+ write_setting "$app" 0 0
+}
+restore_original() {
+ local app=$1
+ original=$(original_for "$app") || return 1
+ IFS=$'\t' read -r oapp opkg oallow odnd ovis opopup olock odisabled <<< "$original"
+ EXPECT_DND=$odnd EXPECT_VIS=$ovis EXPECT_LOCK=$olock EXPECT_DISABLED=$odisabled
+ if load_setting "$app"; then
+  if [[ $ALLOW == "$oallow" && $POPUP == "$opopup" && $DND == "$odnd" &&
+        $VIS == "$ovis" && $LOCK_SCREEN == "$olock" &&
+        $APP_DISABLED == "$odisabled" ]]; then
+   return 0
+  fi
+ fi
+ write_setting "$app" "$oallow" "$opopup"
+}
+rollback_to_original() {
+ local errors=0 app original
+ for app in "${APPS[@]}"; do
+  if ! restore_original "$app"; then
+   echo "ROLLBACK FAILED $app" >&2; errors=1
+  fi
+ done
+ if [[ $errors == 0 ]]; then
+  touch "$STATE/restored"
+  echo 'Original SWU notification settings restored'
+  return 0
+ fi
+ return 1
+}
+if [[ $MODE == status ]]; then
+ echo "UPGRADE_PROMPT_NOTIFICATION_STATE target=org.tizen.tv.swu allow_to_notify=0 pop_up_notification=0 manual_updates=unchanged"
+ show_status || fail 'Cannot read SWU notification settings'
+ if [[ -d $STATE && ! -L $STATE ]]; then
+  [[ $(stat -c '%u:%a' "$STATE") == 0:700 ]] || fail 'Unsafe journal directory'
+  echo 'JOURNAL present'
+  [[ -e $STATE/complete ]] && echo 'JOURNAL complete'
+  [[ -e $STATE/restored ]] && echo 'JOURNAL restored'
+ fi
+ exit 0
+fi
+[[ ! -L $STATE ]] || fail 'Unsafe journal'
+[[ ! -e $STATE || $(stat -c '%u:%a' "$STATE") == 0:700 ]] || fail 'Unsafe journal ownership or mode'
+[[ $MODE == apply || $MODE == restore ]] || fail 'Unknown operation'
+mkdir -m 700 "$LOCK" || fail 'Another operation may be running'
+trap 'rmdir "$LOCK"' EXIT
+case "$MODE" in
+ apply)
+  if [[ -e $STATE ]]; then
+   [[ -f $STATE/apps.tsv ]] || fail 'Incomplete journal metadata'
+   load_originals
+   if [[ -e $STATE/restored ]]; then
+    fail 'A completed restore journal exists; archive it before applying again'
+   fi
+   if [[ -e $STATE/complete ]]; then
+    for app in "${APPS[@]}"; do
+     line=$(setting_line "$app") || fail 'Cannot read SWU notification settings'
+     current_is_suppressed "$app" "$line" || fail "Notification setting drift for $app; refusing to reuse journal"
+    done
+    echo 'SWU update notification settings remain suppressed'
+    exit 0
+   fi
+   # Resume an incomplete apply only if every row is original or suppressed.
+   for app in "${APPS[@]}"; do
+    line=$(setting_line "$app") || fail 'Cannot read SWU notification settings'
+    if ! current_is_original "$app" "$line" && ! current_is_suppressed "$app" "$line"; then
+     fail "Notification setting drift for $app; refusing retry"
+    fi
+   done
+   echo 'Resuming incomplete SWU notification suppression'
+  else
+   originals=$(for app in "${APPS[@]}"; do
+    setting_line "$app" || exit 1
+   done) || fail 'Cannot read original SWU notification settings'
+   if (( ${#APPS[@]} != $(printf '%s\n' "$originals" | wc -l) )); then
+    fail 'Original setting journal is incomplete'
+   fi
+   mkdir -m 700 "$STATE"
+   printf '%s\n' "$originals" > "$STATE/apps.tsv"
+   cat /proc/sys/kernel/random/boot_id > "$STATE/boot-id"
+  fi
+  for app in "${APPS[@]}"; do
+   line=$(setting_line "$app") || fail 'Cannot read SWU notification settings'
+   if current_is_suppressed "$app" "$line"; then
+    echo "ALREADY SUPPRESSED $app"
+   elif current_is_original "$app" "$line"; then
+    if ! apply_desired "$app"; then
+     rollback_to_original || fail 'Apply failed and rollback did not verify; journal retained'
+     fail "Apply failed for $app; original settings restored"
+    fi
+    echo "SUPPRESSED $app"
+   else
+    rollback_to_original || fail 'Unexpected drift during apply and rollback did not verify'
+    fail "Unexpected notification setting for $app; original settings restored"
+   fi
+  done
+  for app in "${APPS[@]}"; do
+   line=$(setting_line "$app") || fail 'Cannot verify suppressed SWU notification settings'
+   current_is_suppressed "$app" "$line" || fail "Suppression readback failed for $app"
+  done
+  touch "$STATE/complete"
+  echo 'SWU update notification settings suppressed; manual updates and other notifications remain available'
+  ;;
+ restore)
+  [[ -e $STATE ]] || fail 'No suppression journal exists'
+  [[ -f $STATE/apps.tsv ]] || fail 'Original setting journal missing'
+  load_originals
+  if [[ -e $STATE/restored ]]; then
+   for app in "${APPS[@]}"; do
+    line=$(setting_line "$app") || fail 'Cannot read SWU notification settings'
+    current_is_original "$app" "$line" || fail "Restored setting drift for $app"
+   done
+   echo 'Original SWU notification settings already restored'
+   exit 0
+  fi
+  # Preflight every row before changing any row.
+  for app in "${APPS[@]}"; do
+   line=$(setting_line "$app") || fail 'Cannot read SWU notification settings'
+   if ! current_is_original "$app" "$line" && ! current_is_suppressed "$app" "$line"; then
+    fail "Notification setting drift for $app; refusing restore"
+   fi
+  done
+  if ! rollback_to_original; then
+   fail 'Restore failed; journal retained for retry'
+  fi
+  echo 'Original SWU notification settings restored; journal retained for audit'
+  ;;
+esac
 """

@@ -218,6 +218,27 @@ class AppControlTests(unittest.TestCase):
         self.assertFalse((self.journal / "complete").exists())
         self.assertEqual((self.journal / "restored.tsv").read_text(), self.original)
 
+    def test_repair_reasserts_drifted_flag_and_stops_present_process(self):
+        self.prepare(LOADERS[0], [DLL], completed=True)
+        (self.fixture / "flag").write_text("false")
+        result = self.run_control("repair")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.fixture / "flag").read_text(), "true")
+        self.assertIn(f"RE-DISABLED {APP}", result.stdout)
+        self.assertEqual(self.events(), ["flag true", "aul 42", "term 42"])
+        self.assertFalse(self.process.exists())
+        self.assertEqual((self.journal / "before.tsv").read_text(), self.original)
+        self.assertTrue((self.journal / "complete").exists())
+        (self.fixture / "stage").mkdir(exist_ok=True)
+        self.assertEqual(self.run_control("status").returncode, 0)
+
+    def test_repair_requires_completed_journal_before_mutation(self):
+        self.prepare(LOADERS[0], [DLL])
+        result = self.run_control("repair")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.fixture / "flag").read_text(), "false")
+        self.assertEqual(self.events(), [])
+
     def test_status_ignores_shared_loader_without_selected_dll(self):
         for runtime in LOADERS:
             for arguments in ([runtime], ["/usr/apps/Other.dll"], [DLL + ".other"]):
