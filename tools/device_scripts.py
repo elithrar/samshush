@@ -94,13 +94,33 @@ stop_selected() {
     echo "Selected units remain after termination: $pending" >&2
     return 1
 }
+# A stopped unit may keep a cosmetic failed state, including masked timers.
+# Reset it when safe, but never reset a service with a live MainPID; readback
+# still rejects that process and the best-effort reset warning must not hide it.
+reset_failed_selected() {
+    local records unit load active pid masked
+    local -a failed_units=()
+    records=$(snapshot) || return 1
+    while IFS=$'\t' read -r unit load active pid masked; do
+        [[ $active == failed ]] || continue
+        if [[ $unit == *.service && $pid != 0 ]]; then
+            continue
+        fi
+        failed_units+=("$unit")
+    done <<< "$records"
+    (( ${#failed_units[@]} > 0 )) || return 0
+    if ! systemctl reset-failed "${failed_units[@]}"; then
+        printf 'WARNING: systemctl reset-failed failed for: %s\n' "${failed_units[*]}" >&2
+    fi
+    return 0
+}
 check_masks() {
     local records unit load active pid masked bad=0
     records=$(snapshot) || fail 'Invalid or incomplete unit status'
     while IFS=$'\t' read -r unit load active pid masked; do
         if [[ $load == masked && $masked == masked* &&
               -L /run/systemd/system/$unit && $(readlink /run/systemd/system/$unit) == /dev/null ]] &&
-           { [[ $active == inactive ]] || [[ $unit == *.service && $active == failed ]]; } &&
+           [[ $active == inactive || $active == failed ]] &&
            { [[ $unit != *.service ]] || [[ $pid == 0 ]]; }; then
             echo "MASK OK $unit"
         else
@@ -373,6 +393,7 @@ if [[ $SCOPE == services || $SCOPE == both || $SCOPE == voice ]]; then
     systemctl daemon-reload
     phase stop_begin
     stop_selected
+    reset_failed_selected || echo 'WARNING: unable to inspect units before mask readback' >&2
     phase readback_begin
     check_masks || fail 'Unit batch readback failed'
     check_processes || fail 'Selected service process remains or cannot be checked'

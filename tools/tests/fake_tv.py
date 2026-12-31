@@ -82,7 +82,11 @@ elif name == "systemctl":
             (root / "config.json").write_text(json.dumps(config))
             die()
         raise SystemExit(0)
-    units = [s for s in args[1:] if s.endswith((".service", ".path", ".busname"))]
+    units = [
+        s
+        for s in args[1:]
+        if s.endswith((".service", ".path", ".busname", ".timer", ".socket"))
+    ]
     if cmd == "show" and config.get("reverse_show"):
         units.reverse()
     if cmd == "show" and config.get("omit_record"):
@@ -134,8 +138,23 @@ elif name == "systemctl":
                 entry["active"] = (
                     "deactivating" if config.get("hang_stop") == unit else "inactive"
                 )
+            failed_on_stop = config.get("failed_on_stop")
+            if (
+                failed_on_stop is True
+                or failed_on_stop == unit
+                or (isinstance(failed_on_stop, list) and unit in failed_on_stop)
+            ):
+                entry["active"] = "failed"
             state[unit] = entry
             save()
+        elif cmd == "reset-failed":
+            fail_reset = config.get("fail_reset_failed")
+            if fail_reset is True or fail_reset == unit:
+                die()
+            if entry["active"] == "failed":
+                entry["active"] = "inactive"
+                state[unit] = entry
+                save()
         elif cmd == "kill":
             if config.get("fail_kill") == unit:
                 die()

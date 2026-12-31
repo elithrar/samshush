@@ -423,7 +423,15 @@ checks the firmware, boot service and saved file hashes before reapplying the
 selected scopes. It uses the existing runtime journals and operation lock. Each
 service group snapshots unit state in a batch, journals every selected unit before
 masking, then masks without
-implicit reloads, reloads once, stops the batch and verifies it. Partial failure
+implicit reloads, reloads once, stops the batch and verifies it. Mask readback
+accepts `inactive` or `failed` for all unit types while requiring zero `MainPID`
+for services; stopping a masked Samsung unit can leave a cosmetic `failed`
+state. After stopping, safe failed units (`MainPID=0` for services) get a
+best-effort `systemctl reset-failed` cleanup before verification. This clears
+only failed state and start-limit counters, not processes, so process checks
+still apply. `status` remains read-only with the same stopped-state readback;
+restore does not restart units journaled as `failed`, so such a unit may remain
+`inactive` after cleanup. Partial failure
 uses the same journaled rollback. Groups remain sequential. It opens no network
 listener and does not alter Developer Mode, firmware images or the vendor service cache.
 
@@ -437,7 +445,8 @@ returns failure until the current run completes successfully, including when a
 job is queued. An absent installation is reported separately.
 Missing or duplicate unit records, missing properties and malformed service PIDs
 fail validation before mutation. The host tests cover partial masking, reload and
-stop failures, rollback, queued jobs, stale results and command overlap.
+stop failures, failed-state readback, reset-failed cleanup and failure, rollback,
+queued jobs, stale results and command overlap.
 Startup control commands have a separate lock so `run` cannot overlap removal or
 installation. Logs record monotonic phase timestamps for the launch handoff, each
 scope, and service preflight, masking, reload, stop and readback. Compare phase
@@ -626,6 +635,8 @@ When the owner separately authorizes disabling general notifications and automat
 Do not disable the SWU package, core/verifier services or manual updater to hide prompts. Restore each group with its matching `restore` command. `apps repair` exists for vendor package updates that re-enable an app flag: it reasserts missing disable flags for a completed journal, stops selected survivors and retains original journal/guards.
 
 On 2026-12-29 the supported TV applied the per-app SWU policy (`allow_to_notify=0`, `pop_up_notification=0` for all four SWU rows); Home-to-Art and standby-to-wake checks showed no stored SWU notification. The owner then manually rebooted: the SWU rows persisted, but the boot hook failed at visual-analysis/health and rolled back part of the runtime set. The health group stop needed a bounded stop (`stop_grace_seconds=20`) and restore handling for an already `activating` auto-restart unit; after those fixes all runtime groups were applied, the hook was reinstalled with `notifications` and `update-automation`, `startup run` passed on the current boot, and Art quiet hours (`22:00–07:00`, `--spotlight-art`) were restored. The returned `com.samsung.tv.screen-analysis-dbmgr-nb` package was backed up via `packages prepare-returned` to `.local/backups/packages-returned-20261229` and removed again. A vendor package update had re-enabled `com.samsung.tv.aov-dashboard`; `apps repair` re-disabled it and all 25 voice app flags and launch denials then passed. `service-audit`, `update-audit`, `startup status`, `quiet-hours status` and `launchpad status` passed on the current boot. The exact OS upgrade prompt was not triggered, and the updated startup hook has not yet been observed on a fresh reboot; do not claim a controlled prompt-suppression proof or a fresh-boot test for the new hook.
+
+On 2026-12-31 a further fresh boot (`9e94367c-5b87-43ff-ab6f-081bf5fa0b71`) applied 17 scopes through `notifications`, then failed at `update-automation` because the masked `swu-auto-upgrade.timer` read back as `active=failed`; the hook rolled back that group, leaving the automatic-upgrade scheduler active. Host code now accepts `failed` for all unit types and best-effort clears safe failed units with `systemctl reset-failed` before readback; 59 focused host tests and Ruff passed. The TV was unreachable when payload replacement was attempted, so the installed hook still carries the previous scripts and `update-automation` remains rolled back on that boot. Live reapplication, hook reinstallation and fresh-boot validation are pending.
 
 ## Recovery and repeat runs
 
